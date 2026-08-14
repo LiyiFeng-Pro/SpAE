@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.pytest_cache/
+.ruff_cache/
+.venv/
+outputs/
+data/
+scratch_data/
+paper_assets/**
+*.pdf
+*.png
+*.mp4
+*.gif
