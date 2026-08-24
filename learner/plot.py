@@ -12,6 +12,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.lines import Line2D
 
 from .utils import per_snapshot_l2, per_snapshot_relative_l2
 
@@ -22,13 +23,19 @@ METHOD_STYLE = {
     "NLP": {"color": "#9467bd", "linestyle": "-.", "linewidth": 2.8},
     "SpAE": {"color": "#2ca02c", "linestyle": "-", "linewidth": 3.4},
     "WSAE": {"color": "#1f77b4", "linestyle": "-", "linewidth": 3.2},
+    "Henon-ROM": {"color": "#e53935", "linestyle": "-", "linewidth": 2.8},
     "Ground Truth": {"color": "#111111", "linestyle": "-", "linewidth": 2.5},
 }
-METHOD_ORDER = ("SpAE", "WSAE", "COT", "cSVD", "NLP", "POD")
+METHOD_ORDER = ("SpAE", "WSAE", "Henon-ROM", "COT", "cSVD", "NLP", "POD")
+METHOD_DISPLAY = {"Henon-ROM": "Hénon-ROM"}
 
 
 def _style(name: str) -> dict:
     return METHOD_STYLE.get(name, {"color": "#444444", "linestyle": "-", "linewidth": 2.5})
+
+
+def _display(name: str) -> str:
+    return METHOD_DISPLAY.get(name, name)
 
 
 def _ordered_methods(methods: Mapping[str, np.ndarray]) -> list[str]:
@@ -65,8 +72,8 @@ def plot_error_curves(
         reconstruction_curve = metric_function(ground_truth, reconstructions[method])
         prediction_curve = metric_function(ground_truth, predictions[method])
         style = _style(method)
-        axes[0].plot(time, reconstruction_curve, label=method, **style)
-        axes[1].plot(time, prediction_curve, label=method, **style)
+        axes[0].plot(time, reconstruction_curve, label=_display(method), **style)
+        axes[1].plot(time, prediction_curve, label=_display(method), **style)
         rows.extend(
             {
                 "Snapshot": int(index),
@@ -94,7 +101,14 @@ def plot_error_curves(
         if log_scale:
             axis.set_yscale("log")
     handles, labels = axes[1].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="lower center", ncol=6, fontsize=15, frameon=True)
+    figure.legend(
+        handles,
+        labels,
+        loc="lower center",
+        ncol=min(7, len(labels)),
+        fontsize=15,
+        frameon=True,
+    )
     figure.suptitle(
         f"{system_title}: reconstruction and prediction errors", fontsize=22, fontweight="bold"
     )
@@ -200,7 +214,7 @@ def _plot_phase_grid(
                 zorder=3,
             )
             if row == 0:
-                axis.set_title(method, fontsize=16, fontweight="bold")
+                axis.set_title(_display(method), fontsize=16, fontweight="bold")
             if column == 0:
                 axis.set_ylabel(
                     f"Particle {particle + 1}\nMomentum p", fontsize=13, fontweight="bold"
@@ -233,13 +247,16 @@ def plot_tokamak_trajectories(
     states = {"Ground Truth": ground_truth, **predictions}
     n = ground_truth.shape[1] // 6
     start, stop = max(0, int(start)), min(int(stop), len(ground_truth))
-    figure = plt.figure(figsize=(3.7 * len(methods), 3.9 * len(particles)))
-    for row, particle in enumerate(particles):
+    figure = plt.figure(figsize=(3.7 * len(particles), 3.9 * len(methods)))
+    for column, particle in enumerate(particles):
         gt = _tokamak_position(ground_truth[start:stop], n, particle)
         limits = [(gt[:, dimension].min(), gt[:, dimension].max()) for dimension in range(3)]
-        for column, method in enumerate(methods):
+        for row, method in enumerate(methods):
             axis = figure.add_subplot(
-                len(particles), len(methods), row * len(methods) + column + 1, projection="3d"
+                len(methods),
+                len(particles),
+                row * len(particles) + column + 1,
+                projection="3d",
             )
             position = _tokamak_position(states[method][start:stop], n, particle)
             axis.plot(position[:, 0], position[:, 1], position[:, 2], **_style(method))
@@ -251,12 +268,12 @@ def plot_tokamak_trajectories(
                 margin = max((upper - lower) * 0.05, 1e-8)
                 setter(lower - margin, upper + margin)
             if row == 0:
-                axis.set_title(method, fontsize=15, fontweight="bold")
+                axis.set_title(f"Particle {particle + 1}", fontsize=15, fontweight="bold")
             if column == 0:
                 axis.text2D(
-                    -0.18,
+                    -0.22,
                     0.5,
-                    f"Particle {particle + 1}",
+                    _display(method),
                     transform=axis.transAxes,
                     rotation=90,
                     va="center",
@@ -274,7 +291,12 @@ def plot_tokamak_trajectories(
         fontweight="bold",
     )
     figure.text(
-        0.5, 0.015, "Red dot: initial state     Black cross: final state", ha="center", fontsize=14
+        0.5,
+        0.015,
+        f"Red dot: initial state (snapshot {start})     "
+        f"Black cross: final state (snapshot {stop - 1})",
+        ha="center",
+        fontsize=14,
     )
     figure.tight_layout(rect=(0.04, 0.06, 1, 0.93))
     figure.savefig(output_dir / "predicted_3d_trajectories.png", dpi=240, bbox_inches="tight")
@@ -312,6 +334,8 @@ def plot_two_stream_triangles(
         len(methods), len(times), figsize=(4.0 * len(times), 2.65 * len(methods)), squeeze=False
     )
     all_p = ground_truth[:, :n]
+    positive_stream = ground_truth[0, :n] >= 0.0
+    negative_stream = ~positive_stream
     q_limits = (0.0, float(domain_length))
     p_limits = (float(all_p.min()), float(all_p.max()))
     left, right = np.asarray(particles[:3]), np.asarray(particles[3:])
@@ -320,30 +344,71 @@ def plot_two_stream_triangles(
             axis = axes[row, column]
             values = states[method][time]
             q, p = np.mod(values[n:], domain_length), values[:n]
-            axis.scatter(q, p, s=4.0, color="#4e79a7", alpha=0.58, rasterized=True)
-            _plot_periodic_triangle(axis, q[left], p[left], domain_length, color="#d62728")
-            _plot_periodic_triangle(axis, q[right], p[right], domain_length, color="#2ca02c")
+            axis.scatter(
+                q[positive_stream],
+                p[positive_stream],
+                s=4.0,
+                color="#377eb8",
+                alpha=0.75,
+                rasterized=True,
+            )
+            axis.scatter(
+                q[negative_stream],
+                p[negative_stream],
+                s=4.0,
+                color="#ff7f00",
+                alpha=0.75,
+                rasterized=True,
+            )
+            _plot_periodic_triangle(
+                axis,
+                q[left],
+                p[left],
+                domain_length,
+                color="#e41a1c",
+                linestyle="-",
+            )
+            _plot_periodic_triangle(
+                axis,
+                q[right],
+                p[right],
+                domain_length,
+                color="#2ca02c",
+                linestyle="--",
+            )
             axis.set_xlim(*q_limits)
             axis.set_ylim(*p_limits)
             axis.grid(True, linestyle="--", alpha=0.25)
             axis.tick_params(labelsize=9)
             if row == 0:
-                axis.set_title(f"t = {time * 0.01:.2f}", fontsize=15, fontweight="bold")
+                axis.set_title(f"t = {time * 0.01:.2f} s", fontsize=15, fontweight="bold")
             if column == 0:
-                axis.set_ylabel(method + "\np", fontsize=13, fontweight="bold")
+                axis.set_ylabel(_display(method) + "\np", fontsize=13, fontweight="bold")
             if row == len(methods) - 1:
                 axis.set_xlabel("q", fontsize=13, fontweight="bold")
-    figure.suptitle(
-        "Two-stream: rotating cross-stream particle triangles", fontsize=20, fontweight="bold"
-    )
-    figure.tight_layout(rect=(0.03, 0.02, 1, 0.96))
+    handles = [
+        Line2D(
+            [], [], marker="o", linestyle="", color="#377eb8", label=r"Stream with $p(0)\geq 0$"
+        ),
+        Line2D([], [], marker="o", linestyle="", color="#ff7f00", label=r"Stream with $p(0)<0$"),
+        Line2D([], [], color="#e41a1c", linewidth=2.5, label="Left triangle"),
+        Line2D([], [], color="#2ca02c", linestyle="--", linewidth=2.5, label="Right triangle"),
+    ]
+    figure.legend(handles=handles, loc="lower center", ncol=4, fontsize=13, frameon=False)
+    figure.tight_layout(rect=(0.03, 0.06, 1, 0.99))
     figure.savefig(output_dir / "predicted_rotating_triangles.png", dpi=240, bbox_inches="tight")
     figure.savefig(output_dir / "predicted_rotating_triangles.pdf", bbox_inches="tight")
     plt.close(figure)
 
 
 def _plot_periodic_triangle(
-    axis: plt.Axes, q: np.ndarray, p: np.ndarray, domain_length: float, *, color: str
+    axis: plt.Axes,
+    q: np.ndarray,
+    p: np.ndarray,
+    domain_length: float,
+    *,
+    color: str,
+    linestyle: str,
 ) -> None:
     """Draw a triangle with minimum-image links on a periodic spatial axis."""
     q = np.asarray(q, dtype=float)
@@ -366,5 +431,10 @@ def _plot_periodic_triangle(
         ordered_q[1:][jumps] = np.nan
         ordered_p[1:][jumps] = np.nan
     axis.plot(
-        ordered_q, ordered_p, color=color, linewidth=3.0, marker="o", markersize=5.4, zorder=3
+        ordered_q,
+        ordered_p,
+        color=color,
+        linestyle=linestyle,
+        linewidth=3.0,
+        zorder=3,
     )

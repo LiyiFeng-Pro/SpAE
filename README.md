@@ -1,39 +1,106 @@
-# SpAE
+# SpAE: Learning symplectic model reduction
 
-Minimal code for the three experiments in the SpAE study. SpAE means
-**Symplecticity-Preserving Autoencoder**.
+This repository accompanies the manuscript:
 
-## Files
+> **Learning symplectic model reduction based on an approximation theorem of
+> symplectic embeddings**
+> Liyi Feng, Yifa Tang, Yulin Xie, Ruili Zhang, and Aiqing Zhu.
+
+SpAE means **symplecticity-preserving autoencoder**. The repository contains
+the complete source for the three numerical benchmarks, the comparison
+reducers, latent HNNs, and the scripts needed to verify released result
+matrices and regenerate the numerical tables and figures.
+
+## Repository layout
 
 ```text
-lattice.py       One-dimensional 6-12 crystal-lattice experiment and parameters
-tokamak.py       Potential-Tokamak experiment and parameters
-two_stream.py    Two-stream-instability experiment and parameters
+lattice.py       One-dimensional 6-12 crystal-lattice experiment
+tokamak.py       Charged particles in Tokamak electromagnetic fields
+two_stream.py    One-dimensional two-stream-instability experiment
+reproduce.py     Verify released matrices and regenerate Tables 2-4/Figures 2-7
+paper_results.csv  Numerical values reported in manuscript Tables 2-4
 
 learner/
+  data.py        Deterministic data generation for all three systems
+  reduction.py   POD, COT, cSVD, and NLP
   spae.py        Complete SpAE model, loss, training, checkpoint, and loading
   wsae.py        Complete WSAE model, loss, training, checkpoint, and loading
-  hnn.py         Complete HNN, normalization, integrators, training, and rollout
-  data.py        Data generation for all three systems
-  reduction.py   POD, COT, cSVD, and NLP
-  experiment.py  Shared no-leakage experiment workflow
+  hnn.py         Complete HNN, normalization, training, and rollout
+  henon_rom.py   Hénon-ROM baseline used in the lattice experiment
+  experiment.py  Shared no-leakage workflow
   plot.py        Publication figures
-  utils.py       Error metrics and result matrices
-  common.py      Small shared reproducibility helpers
+  utils.py       Error metrics and standardized result matrices
+  common.py      Reproducibility helpers
 ```
 
-All paper parameters are written directly in the three root experiment files.
-There is no hidden `src` implementation and no separate configuration folder.
+All experiment parameters are embedded in the three root scripts. There is no
+hidden implementation or private configuration file.
 
-## Run
+## Manuscript experiment contract
 
-Install the small dependency set:
+| Setting | Crystal lattice | Tokamak | Two-stream |
+|---|---:|---:|---:|
+| Full/latent dimension | 1000 / 8 | 3000 / 6 | 2000 / 10 |
+| Train/validation/blind trajectories | 80 / 10 / 1 | 52 / 3 / 1 | 40 / 8 / 1 |
+| Stored snapshots | 1000 (0-999) | 5000 (0-4999) | 1001 (0-1000) |
+| Time step | 0.01 | 0.01 | 0.01 |
+| Perturbation amplitude | 0.001 | 0.01 | 0.001 |
+| SpAE reducer | 8x192, sigmoid | 6x256, tanh | 8x256, sigmoid |
+| WSAE hidden widths | 512/256/128 | 512/256/128 | 768/384/192 |
+| WSAE activation / alpha | ELU / 0.50 | ELU / 0.50 | ELU / 0.70 |
+| SpAE latent HNN | 6x128, tanh | 6x128, tanh | 6x160, tanh |
+| Latent integrator | implicit fourth-order SRK | implicit fourth-order SRK | implicit fourth-order SRK |
+
+`paper_all` also evaluates Hénon-ROM for the crystal lattice. Its reducer uses
+two width-300 Hénon layers followed by four G-reflectors, and its latent flow
+uses two width-30 Hénon layers. All its scalar-potential networks use ELU.
+
+## Reference software environment
+
+The retained Tokamak experiment recorded the following environment:
+
+- Python 3.12.3;
+- NumPy 2.3.2;
+- PyTorch 2.8.0+cu128;
+- CUDA runtime 12.8 and cuDNN 9.10.2;
+- Matplotlib 3.10.5.
+
+The release requirements additionally pin pandas and pytest to versions used
+for the public verification workflow. Create a clean environment; do not run
+inside an unrelated Anaconda base environment containing binary packages built
+against another NumPy major version.
 
 ```bash
+python -m venv .venv
+source .venv/bin/activate                 # Windows: .venv\Scripts\activate
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-By default, each script trains SpAE and its HNN:
+For the recorded CUDA 12.8 environment, install the PyTorch wheel from its
+official CUDA index before installing the remaining dependencies:
+
+```bash
+python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.8.0
+python -m pip install -r requirements.txt
+```
+
+An NVIDIA GPU with at least 24 GB of memory is recommended for full retraining.
+Artifact verification and figure regeneration run on CPU.
+
+## Fast code check
+
+The smoke mode uses tiny synthetic problems and is not a scientific result:
+
+```bash
+python lattice.py --workflow paper_all --mode smoke --device cpu
+python tokamak.py --workflow paper_all --mode smoke --device cpu
+python two_stream.py --workflow paper_all --mode smoke --device cpu
+```
+
+## Fresh retraining
+
+By default, each entry point trains SpAE followed by its latent HNN:
 
 ```bash
 python lattice.py --device cuda
@@ -41,7 +108,7 @@ python tokamak.py --device cuda
 python two_stream.py --device cuda
 ```
 
-Run all manuscript methods with:
+Run every manuscript comparison method with:
 
 ```bash
 python lattice.py --workflow paper_all --device cuda
@@ -49,8 +116,88 @@ python tokamak.py --workflow paper_all --device cuda
 python two_stream.py --workflow paper_all --device cuda
 ```
 
-Use `--mode smoke --device cpu` for a very small end-to-end code check. Smoke
-outputs are not scientific results.
+Each run writes the resolved configuration, data manifest, validation-selected
+checkpoints, training histories, target reconstruction/prediction matrices,
+global error table, figure data, and PNG/PDF figures under `outputs/`.
 
-The blind target trajectory is excluded from reducer fitting, normalization,
-network training, and validation checkpoint selection.
+Fresh neural retraining is deterministic as far as supported by PyTorch, but
+different GPU architectures or CUDA kernels may not reproduce identical
+weights. Therefore, the immutable artifact bundle is the supported route for
+exact reproduction of the published numerical values.
+
+## Exact numerical reproduction from released artifacts
+
+The public artifact bundle must have the following layout:
+
+```text
+paper_assets/
+  lattice/
+    metadata.json
+    ground_truth.npy
+    methods/<METHOD>/{reconstruction.npy,prediction.npy}
+  tokamak/
+    metadata.json
+    ground_truth.npy
+    methods/<METHOD>/{reconstruction.npy,prediction.npy}
+  two_stream/
+    metadata.json
+    ground_truth.npy
+    methods/<METHOD>/{reconstruction.npy,prediction.npy}
+```
+
+Every file is registered by byte size and SHA-256 in the corresponding
+`metadata.json`. Verify all three systems and regenerate the paper outputs with:
+
+```bash
+python reproduce.py --assets /path/to/paper_assets --system all
+```
+
+Verification checks hashes, matrix shapes, method coverage, and all values in
+`paper_results.csv`. The default numerical tolerance accounts only for the
+rounding shown in Tables 2-4. Generated files are written to
+`outputs/paper_reproduction/<SYSTEM>/`.
+
+| Manuscript item | Reproduction output |
+|---|---|
+| Table 1 | parameters in `lattice.py`, `tokamak.py`, and `two_stream.py` |
+| Table 2 | `lattice/results/error_summary.csv` |
+| Figures 2-3 | `lattice/figures/` |
+| Table 3 | `tokamak/results/error_summary.csv` |
+| Figures 4-5 | `tokamak/figures/` |
+| Table 4 | `two_stream/results/error_summary.csv` |
+| Figures 6-7 | `two_stream/figures/` |
+
+Figure 1 is a conceptual architecture diagram rather than a computational
+result. Tables 2-4 and Figures 2-7 are fully determined by the released target,
+reconstruction, and prediction matrices.
+
+## No-leakage policy
+
+- Reducers, normalizers, SpAE, WSAE, HNN, and Hénon-ROM parameters use training
+  trajectories only.
+- Checkpoints are selected using validation trajectories only.
+- The blind target is excluded from training, normalization, hyperparameter
+  tuning, and checkpoint selection.
+- The target is read only after the selected checkpoint has been restored.
+
+## Public archive
+
+Before journal submission, the authors must:
+
+1. upload the complete `paper_assets/` bundle to a permanent DOI repository;
+2. place the DOI in this README and archive the matching source release;
+3. submit a ZIP snapshot of that release as journal supplementary material.
+
+The archive upload requires an author-owned account. The source code in this
+repository is released under the BSD 3-Clause License; separately archived
+data and model artifacts must state their own license in the archive record.
+
+## Citation
+
+Citation metadata are provided in `CITATION.cff`. Until the manuscript has a
+final DOI, cite the title and authors shown at the top of this README together
+with the immutable source release used for the computation.
+
+## License
+
+The source code is licensed under the BSD 3-Clause License. See `LICENSE`.

@@ -75,9 +75,7 @@ def _activation(name: str) -> nn.Module:
         raise ValueError(f"unsupported activation: {name!r}") from error
 
 
-def canonical_j_pq(
-    dimension: int, *, device: torch.device, dtype: torch.dtype
-) -> torch.Tensor:
+def canonical_j_pq(dimension: int, *, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     """Return ``J`` such that ``z_dot = J grad(H)`` for ``z = [p, q]``."""
     if dimension % 2:
         raise ValueError("Hamiltonian state dimension must be even")
@@ -158,9 +156,7 @@ class HamiltonianNeuralNetwork(nn.Module):
         if fixed_point_iterations < 1:
             raise ValueError("fixed_point_iterations must be positive")
         if method == "implicit_midpoint":
-            next_state = states + float(dt) * self.vector_field(
-                states, create_graph=create_graph
-            )
+            next_state = states + float(dt) * self.vector_field(states, create_graph=create_graph)
             for _ in range(int(fixed_point_iterations)):
                 midpoint = 0.5 * (states + next_state)
                 next_state = states + float(dt) * self.vector_field(
@@ -314,9 +310,7 @@ def train_hnn(
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
 
-    normalizer = LatentNormalizer.fit(
-        train.reshape(-1, train.shape[-1]), mode=normalizer_mode
-    )
+    normalizer = LatentNormalizer.fit(train.reshape(-1, train.shape[-1]), mode=normalizer_mode)
     normalizer.save(destination)
     train_values = normalizer.encode(train)
     validation_values = normalizer.encode(validation)
@@ -429,9 +423,7 @@ def train_hnn(
         },
         destination / "training_metadata.json",
     )
-    return HNNTrainingResult(
-        model, normalizer, best_iteration, best_loss, history, destination
-    )
+    return HNNTrainingResult(model, normalizer, best_iteration, best_loss, history, destination)
 
 
 def _consecutive_pairs(trajectories: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

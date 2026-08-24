@@ -10,6 +10,7 @@ from typing import Any, Callable, Optional, Sequence, Tuple, Union
 import numpy as np
 import torch
 
+from learner.henon_rom import evaluate_henon_rom, train_henon_rom
 from learner.hnn import rollout_hnn, train_hnn
 from learner.spae import SymplecticityPreservingAutoencoder, train_spae
 from learner.wsae import WeaklySymplecticAutoencoder, train_wsae
@@ -25,8 +26,6 @@ from .plot import (
 )
 from .reduction import LinearReducer, fit_linear_reducers
 from .utils import save_results
-
-PAPER_METHODS = ("POD", "COT", "cSVD", "NLP", "SpAE", "WSAE")
 
 
 def run_cli(config: dict[str, Any], argv: Optional[Sequence[str]] = None) -> Path:
@@ -45,11 +44,9 @@ def run_cli(config: dict[str, Any], argv: Optional[Sequence[str]] = None) -> Pat
     resolved = deepcopy(config)
     resolved["workflow"] = args.workflow
     resolved["reduction"]["methods"] = (
-        ["SpAE"] if args.workflow == "spae_hnn" else list(PAPER_METHODS)
+        ["SpAE"] if args.workflow == "spae_hnn" else list(config["reduction"]["methods"])
     )
-    output = args.output or Path("outputs") / (
-        f"{resolved['name']}_{args.workflow}_{args.mode}"
-    )
+    output = args.output or Path("outputs") / (f"{resolved['name']}_{args.workflow}_{args.mode}")
     print(f"System   : {resolved['system']}")
     print(f"Workflow : {args.workflow}")
     print(f"Methods  : {', '.join(resolved['reduction']['methods'])}")
@@ -123,6 +120,24 @@ def make_smoke_config(config: dict[str, Any]) -> dict[str, Any]:
             "fixed_point_iterations": 1,
         }
     )
+    if "henon_rom" in smoke:
+        smoke["henon_rom"].update(
+            {
+                "reducer_layers": 1,
+                "reducer_width": 12,
+                "reflectors": 1,
+                "flow_layers": 1,
+                "flow_width": 8,
+                "unroll_steps": 2,
+                "batch_size": 4,
+                "iterations": 2,
+                "validation_interval": 1,
+                "patience": 2,
+                "hamiltonian_warmup_iterations": 0,
+                "hamiltonian_ramp_iterations": 0,
+                "dtype": "float32",
+            }
+        )
     smoke.pop("hnn_method_overrides", None)
     return smoke
 
@@ -198,7 +213,41 @@ def run_experiment(
         )
         wsae_model = wsae_result.model  # type: ignore[assignment]
 
+    if "Henon-ROM" in methods:
+        if config["system"] != "lattice":
+            raise ValueError("Henon-ROM is configured only for the lattice benchmark")
+        henon_result = train_henon_rom(
+            data.train,
+            data.validation,
+            config["henon_rom"],
+            latent_dimension=int(config["reduction"]["latent_dimension"]),
+            seed=int(config["henon_rom"].get("seed", config["seed"])),
+            device=device,
+            output_dir=output_dir / "models" / "Henon-ROM",
+        )
+        # The target remains untouched until the validation-best checkpoint is
+        # loaded by train_henon_rom.
+        reconstruction, prediction = evaluate_henon_rom(
+            henon_result.model,
+            data.target,
+            device,
+            batch_size=int(config["henon_rom"].get("evaluation_batch_size", 128)),
+        )
+        reconstructions["Henon-ROM"] = reconstruction
+        predictions["Henon-ROM"] = prediction
+        method_metadata["Henon-ROM"] = {
+            "training_split": "train_only",
+            "checkpoint_selection_split": "validation_only",
+            "blind_target_used_before_inference": False,
+            "seed": int(config["henon_rom"].get("seed", config["seed"])),
+            "best_iteration": henon_result.best_iteration,
+            "best_validation_loss": henon_result.best_validation_loss,
+            "elapsed_seconds": henon_result.elapsed_seconds,
+        }
+
     for method in methods:
+        if method == "Henon-ROM":
+            continue
         encoder, decoder = _method_maps(method, reducers, spae_model, wsae_model)
         train_latent = _apply_map_to_trajectories(data.train, encoder, device)
         validation_latent = _apply_map_to_trajectories(data.validation, encoder, device)
@@ -343,6 +392,9 @@ def _plot_trajectory_figure(
     output_dir: Path,
 ) -> None:
     system = config["system"]
+    selected = config["figures"].get("trajectory_methods")
+    if selected is not None:
+        predictions = {method: predictions[method] for method in selected if method in predictions}
     if system == "lattice":
         plot_lattice_phase_trajectories(
             ground_truth, predictions, config["figures"]["phase_particles"], output_dir

@@ -26,7 +26,7 @@ CONFIG = {
     },
     "reduction": {
         "latent_dimension": 8,
-        "methods": ["POD", "COT", "cSVD", "NLP", "SpAE", "WSAE"],
+        "methods": ["POD", "COT", "cSVD", "NLP", "SpAE", "WSAE", "Henon-ROM"],
         "nlp": {"iterations": 80, "learning_rate": 0.8, "symplectic_weight": 1000.0},
     },
     "spae": {
@@ -66,8 +66,32 @@ CONFIG = {
         method: {"normalizer": "global_rms" if method == "WSAE" else "symplectic_pair", "seed": 123}
         for method in ("POD", "COT", "cSVD", "NLP", "SpAE", "WSAE")
     },
+    "henon_rom": {
+        "reducer_layers": 2,
+        "reducer_width": 300,
+        "reflectors": 4,
+        "flow_layers": 2,
+        "flow_width": 30,
+        "unroll_steps": 6,
+        "batch_size": 1000,
+        "iterations": 15000,
+        "learning_rate": 0.001,
+        "learning_rate_decay_steps": 39,
+        "learning_rate_decay_rate": 0.99,
+        "hamiltonian_weight": 0.01,
+        "minimum_lattice_distance": 0.7,
+        "hamiltonian_warmup_iterations": 500,
+        "hamiltonian_ramp_iterations": 500,
+        "input_noise_std": 0.001,
+        "dtype": "float64",
+        "validation_interval": 250,
+        "patience": 40,
+        "seed": 123,
+        "evaluation_batch_size": 64,
+    },
     "figures": {
-        "phase_particles": [141, 330, 302],
+        "trajectory_methods": ["SpAE", "WSAE", "Henon-ROM", "COT", "cSVD", "NLP", "POD"],
+        "phase_particles": [141, 302, 330],
         "phase_start": 0,
         "phase_stop": 1000,
         "error_log_scale": True,

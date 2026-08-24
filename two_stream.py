@@ -83,10 +83,11 @@ CONFIG = {
         "WSAE": {"normalizer": "global_rms", "seed": 123},
     },
     "figures": {
-        "triangle_particles": [524, 561, 798, 756, 794, 983],
-        "times": [0, 333, 666, 1000],
+        "trajectory_methods": ["SpAE"],
+        "triangle_particles": [48, 195, 935, 221, 306, 588],
+        "times": [0, 200, 400, 600, 800, 1000],
         "error_log_scale": True,
-        "error_metric": "relative_l2",
+        "error_metric": "absolute_l2",
     },
 }
 

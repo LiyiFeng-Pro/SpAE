@@ -95,9 +95,7 @@ def _make_mlp(widths: Iterable[int], activation: str) -> nn.Sequential:
     return nn.Sequential(*modules)
 
 
-def canonical_j_pq(
-    dimension: int, *, device: torch.device, dtype: torch.dtype
-) -> torch.Tensor:
+def canonical_j_pq(dimension: int, *, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     """Return the canonical matrix for ``[p, q]`` coordinates."""
     if dimension % 2:
         raise ValueError("canonical dimensions must be even")
@@ -153,9 +151,7 @@ class WeaklySymplecticAutoencoder(nn.Module):
         return self.decode(self.encode(states))
 
 
-def decoder_jacobian(
-    model: WeaklySymplecticAutoencoder, latent: torch.Tensor
-) -> torch.Tensor:
+def decoder_jacobian(model: WeaklySymplecticAutoencoder, latent: torch.Tensor) -> torch.Tensor:
     """Return ``d(decoder)/dz`` with shape ``[batch, full_dim, latent_dim]``."""
     columns: list[torch.Tensor] = []
     basis = torch.eye(model.latent_dimension, dtype=latent.dtype, device=latent.device)

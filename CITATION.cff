@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the accompanying manuscript and the archived software release."
+title: "SpAE: Learning symplectic model reduction based on an approximation theorem of symplectic embeddings"
+type: software
+authors:
+  - family-names: Feng
+    given-names: Liyi
+  - family-names: Tang
+    given-names: Yifa
+  - family-names: Xie
+    given-names: Yulin
+  - family-names: Zhang
+    given-names: Ruili
+  - family-names: Zhu
+    given-names: Aiqing
+repository-code: "https://github.com/LiyiFeng-Pro/SpAE"
+date-released: 2026-08-24
+version: "1.0.0"
+license: "BSD-3-Clause"
