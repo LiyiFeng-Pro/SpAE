@@ -35,6 +35,7 @@ CONFIG = {
         "nlp": {"iterations": 80, "learning_rate": 0.8, "symplectic_weight": 1000.0},
     },
     "spae": {
+        "loss": "reconstruction",  # 设为 "truncation" 使用论文中的截断损失。
         "layers": 8,
         "width": 256,
         "activation": "sigmoid",

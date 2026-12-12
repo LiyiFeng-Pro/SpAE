@@ -1,7 +1,8 @@
-"""Small shared helpers used by data generation and experiment orchestration."""
+"""各系统共用的随机种子、设备、数据检查和训练记录读写。"""
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import random
@@ -49,4 +50,50 @@ def torch_dtype(config: dict[str, Any]) -> torch.dtype:
         raise ValueError("dtype must be 'float32' or 'float64'") from error
 
 
-__all__ = ["atomic_json_dump", "resolve_device", "seed_everything", "torch_dtype"]
+def atomic_torch_save(payload: object, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    torch.save(payload, temporary)
+    os.replace(temporary, destination)
+
+
+def write_history(rows: list[dict[str, Union[float, int]]], destination: Path) -> None:
+    if not rows:
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    with temporary.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(temporary, destination)
+
+
+def flatten_trajectories(trajectories: np.ndarray) -> np.ndarray:
+    values = np.asarray(trajectories)
+    if values.ndim != 3:
+        raise ValueError("expected shape [trajectories, frames, state_dimension]")
+    if values.shape[0] == 0 or values.shape[1] == 0:
+        raise ValueError("trajectory arrays must not be empty")
+    if not np.isfinite(values).all():
+        raise ValueError("trajectories must contain only finite values")
+    return values.reshape(-1, values.shape[-1])
+
+
+def positive_int(config: dict[str, Any], name: str) -> int:
+    value = int(config[name])
+    if value < 1:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
+__all__ = [
+    "atomic_json_dump",
+    "atomic_torch_save",
+    "flatten_trajectories",
+    "positive_int",
+    "resolve_device",
+    "seed_everything",
+    "torch_dtype",
+    "write_history",
+]

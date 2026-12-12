@@ -11,6 +11,64 @@ the complete source for the three numerical benchmarks, the comparison
 reducers, latent HNNs, and the scripts needed to verify released result
 matrices and regenerate the numerical tables and figures.
 
+## Choose the SpAE loss
+
+All three entry points accept `--spae-loss` (also `--loss`). Try both objectives
+on a small CPU problem after [installing the dependencies](#reference-software-environment).
+
+```bash
+python two_stream.py --mode smoke --device cpu --spae-loss reconstruction
+python two_stream.py --mode smoke --device cpu --spae-loss truncation
+```
+
+| Option | Quantity minimized by SpAE | Logged metric |
+|---|---|---|
+| `reconstruction` (default) | Mean squared error between each input and its decoded reconstruction | `reconstruction_mse` |
+| `truncation` | Frobenius norm of the discarded coordinates after the full symplectic transform, as in Section 3.3 | `truncation_fro` |
+
+The command line overrides `CONFIG["spae"]["loss"]` in the experiment script.
+Older configurations without this key keep the original reconstruction MSE.
+The default output directory for truncation has a `_truncation` suffix.
+If you set `--output` yourself, choose a separate directory for each run.
+
+### From snapshots to a prediction
+
+1. **Change coordinates.** Each row contains one snapshot in `[p, q]` order.
+   [SpAE](learner/nn/spae.py) applies alternating gradient shears. Its
+   `transform` method computes the encoding-side map $Y=T_\theta^{-1}(X)$.
+2. **Reduce and reconstruct.** To reduce $2n$ variables to $2k$, `encode`
+   keeps the first $k$ entries of each half of $Y$. The decoder inserts zeros
+   for the discarded pairs and applies the inverse shears in reverse order.
+   For example, reducing 8 to 4 keeps indices `[0, 1, 4, 5]` and discards
+   `[2, 3, 6, 7]` (zero-based).
+3. **Train SpAE.** For $B$ snapshots, let $P$ zero the discarded coordinates
+   of each snapshot. [The two objectives](learner/spae.py) are
+
+   $$
+   L_{\mathrm{rec,MSE}}=\frac{\|D_\theta(E_\theta(X))-X\|_F^2}{2nB},
+   \qquad
+   L_{\mathrm{trunc}}=\|Y-P(Y)\|_F.
+   $$
+
+   The truncation loss needs only the discarded entries of $Y$. The norm is
+   unsquared and unnormalized. Earlier experimental scripts used squared sums
+   or means of the same residual, which changes gradient scaling. Training
+   logs one minibatch per validation interval. Model selection uses the same
+   objective on the entire validation split. The truncation norm depends on
+   the number of snapshots, so training and validation values have different scales.
+
+4. **Learn the dynamics.** After restoring the best reducer, the
+   [HNN](learner/hnn.py) learns consecutive states within each encoded
+   trajectory using one-step prediction MSE. The SpAE weights stay fixed.
+   Prediction starts from the first blind state, advances the latent HNN,
+   and decodes the predicted sequence.
+
+The loss switch affects only SpAE training and its validation criterion.
+The HNN receives the resulting latent trajectories. The comparison methods
+and the original-space reconstruction and prediction metrics are unchanged.
+Use [artifact verification](#exact-numerical-reproduction-from-released-artifacts)
+to check the published values independently of training.
+
 ## Repository layout
 
 ```text
@@ -21,20 +79,47 @@ reproduce.py     Verify released matrices and regenerate Tables 2-4/Figures 2-7
 paper_results.csv  Numerical values reported in manuscript Tables 2-4
 
 learner/
-  data.py        Deterministic data generation for all three systems
+  experiment.py  Run the two stages, evaluate the blind trajectory, save results
+  data/          One generator per system, shared trajectory storage in base.py
+  nn/            Network definitions, independent of the training loops
+    spae.py      Gradient shears, transform, encode, discarded_coordinates, decode
+    hnn.py       Scalar Hamiltonian and vector field
+    wsae.py      Weakly symplectic autoencoder
+    henon_rom.py Hénon layers and reflectors for the lattice benchmark
+    layers.py    Shared dense layers and canonical matrix
+  spae.py        SpAE objectives, training and checkpoint loading
+  hnn.py         Latent normalization, HNN training, checkpoint loading and rollout
+  integrator.py  Gauss-Legendre and implicit midpoint steps for HNN
   reduction.py   POD, COT, cSVD, and NLP
-  spae.py        Complete SpAE model, loss, training, checkpoint, and loading
-  wsae.py        Complete WSAE model, loss, training, checkpoint, and loading
-  hnn.py         Complete HNN, normalization, training, and rollout
-  henon_rom.py   Hénon-ROM baseline used in the lattice experiment
-  experiment.py  Shared no-leakage workflow
+  wsae.py        WSAE objective, training and checkpoint loading
+  henon_rom.py   Hénon-ROM training and evaluation
   plot.py        Publication figures
   utils.py       Error metrics and standardized result matrices
-  common.py      Reproducibility helpers
+  common.py      Seeding, device selection, data checks and file I/O
+tests/test_spae.py  Projection, gradients, training, compatibility and CLI
 ```
 
-All experiment parameters are embedded in the three root scripts. There is no
-hidden implementation or private configuration file.
+The three root scripts hold the experiment parameters. To follow the training
+sequence, start with [run_experiment](learner/experiment.py), then read
+`_fit_reducers` and `_run_hnn` in the same file. Existing imports from
+`learner.spae`, `learner.hnn`, `learner.wsae` and `learner.data` still work.
+
+To inspect one batch without generating a dataset or starting training, run
+the following from the repository root.
+
+```python
+import torch
+import learner as ln
+
+model = ln.nn.SymplecticityPreservingAutoencoder(
+    full_dimension=8, latent_dimension=4, layers=2, width=16, activation="tanh"
+)
+x = torch.randn(32, 8)
+z = model.encode(x)  # [32, 4]
+x_hat = model.decode(z)  # [32, 8]
+print(ln.spae_loss(model, x, "reconstruction").item())
+print(ln.spae_loss(model, x, "truncation").item())
+```
 
 ## Manuscript experiment contract
 
@@ -93,6 +178,7 @@ Artifact verification and figure regeneration run on CPU.
 The smoke mode uses tiny synthetic problems and is not a scientific result:
 
 ```bash
+python -m pytest -q
 python lattice.py --workflow paper_all --mode smoke --device cpu
 python tokamak.py --workflow paper_all --mode smoke --device cpu
 python two_stream.py --workflow paper_all --mode smoke --device cpu
@@ -100,7 +186,10 @@ python two_stream.py --workflow paper_all --mode smoke --device cpu
 
 ## Fresh retraining
 
-By default, each entry point trains SpAE followed by its latent HNN:
+By default, each entry point trains SpAE with reconstruction MSE followed by
+its latent HNN. Append `--spae-loss truncation` to any command below to use
+the manuscript objective. The `paper_all` workflow selects the set of methods
+and leaves the objective choice unchanged.
 
 ```bash
 python lattice.py --device cuda

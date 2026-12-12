@@ -1,19 +1,7 @@
-"""Complete Weakly Symplectic Autoencoder (WSAE) implementation.
-
-This self-contained module defines the MLP autoencoder, decoder-Jacobian
-symplectic penalty, weighted WSAE loss, validation-selected training loop,
-checkpoint format, and loading function.  It depends only on NumPy, PyTorch,
-and the Python standard library.  States use the canonical ordering
-``x = [p, q]``.
-"""
+"""WSAE 的雅可比罚项、训练与权重加载。网络结构见 nn/wsae.py。"""
 
 from __future__ import annotations
 
-import csv
-import json
-import os
-import random
-from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -23,132 +11,18 @@ import numpy as np
 import torch
 from torch import nn
 
+from .common import (
+    atomic_json_dump,
+    atomic_torch_save,
+    flatten_trajectories,
+    positive_int,
+    seed_everything,
+    write_history,
+)
+from .nn.layers import canonical_j_pq
+from .nn.wsae import WeaklySymplecticAutoencoder
+
 PathLike = Union[str, Path]
-
-
-def _seed_everything(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.benchmark = False
-    torch.backends.cudnn.deterministic = True
-
-
-def _atomic_torch_save(payload: object, destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    torch.save(payload, temporary)
-    os.replace(temporary, destination)
-
-
-def _atomic_json_dump(payload: dict[str, Any], destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    os.replace(temporary, destination)
-
-
-def _write_history(rows: list[dict[str, Union[float, int]]], destination: Path) -> None:
-    if not rows:
-        return
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    with temporary.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-    os.replace(temporary, destination)
-
-
-def _flatten_trajectories(trajectories: np.ndarray) -> np.ndarray:
-    values = np.asarray(trajectories)
-    if values.ndim != 3:
-        raise ValueError("expected shape [trajectories, frames, state_dimension]")
-    if values.shape[0] == 0 or values.shape[1] == 0:
-        raise ValueError("trajectory arrays must not be empty")
-    if not np.isfinite(values).all():
-        raise ValueError("trajectories must contain only finite values")
-    return values.reshape(-1, values.shape[-1])
-
-
-def _activation(name: str) -> nn.Module:
-    activations = {"tanh": nn.Tanh, "relu": nn.ReLU, "elu": nn.ELU, "sigmoid": nn.Sigmoid}
-    try:
-        return activations[name.lower()]()
-    except KeyError as error:
-        raise ValueError(f"unsupported activation: {name!r}") from error
-
-
-def _make_mlp(widths: Iterable[int], activation: str) -> nn.Sequential:
-    sizes = [int(value) for value in widths]
-    if len(sizes) < 2 or any(value < 1 for value in sizes):
-        raise ValueError("MLP widths must contain at least two positive dimensions")
-    modules: list[nn.Module] = []
-    for index, (in_features, out_features) in enumerate(zip(sizes[:-1], sizes[1:])):
-        modules.append(nn.Linear(in_features, out_features))
-        if index != len(sizes) - 2:
-            modules.append(_activation(activation))
-    return nn.Sequential(*modules)
-
-
-def canonical_j_pq(dimension: int, *, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-    """Return the canonical matrix for ``[p, q]`` coordinates."""
-    if dimension % 2:
-        raise ValueError("canonical dimensions must be even")
-    half = dimension // 2
-    matrix = torch.zeros((dimension, dimension), device=device, dtype=dtype)
-    eye = torch.eye(half, device=device, dtype=dtype)
-    matrix[:half, half:] = -eye
-    matrix[half:, :half] = eye
-    return matrix
-
-
-class WeaklySymplecticAutoencoder(nn.Module):
-    """MLP autoencoder regularized by the decoder pullback symplectic form."""
-
-    def __init__(
-        self,
-        full_dimension: int,
-        latent_dimension: int,
-        hidden_layers: Iterable[int],
-        activation: str,
-    ) -> None:
-        super().__init__()
-        if full_dimension % 2 or latent_dimension % 2:
-            raise ValueError("full_dimension and latent_dimension must be even")
-        if not 0 < latent_dimension < full_dimension:
-            raise ValueError("latent_dimension must be positive and smaller than full_dimension")
-        self.full_dimension = int(full_dimension)
-        self.latent_dimension = int(latent_dimension)
-        self.hidden_layers = tuple(int(value) for value in hidden_layers)
-        self.activation = activation
-        self.encoder_network = _make_mlp(
-            (self.full_dimension, *self.hidden_layers, self.latent_dimension), activation
-        )
-        self.decoder_network = _make_mlp(
-            (self.latent_dimension, *reversed(self.hidden_layers), self.full_dimension), activation
-        )
-        self.register_buffer("shift", torch.zeros(self.full_dimension))
-        self.reset_parameters()
-
-    def reset_parameters(self) -> None:
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                nn.init.xavier_uniform_(module.weight)
-                nn.init.zeros_(module.bias)
-
-    def encode(self, states: torch.Tensor) -> torch.Tensor:
-        return self.encoder_network(states - self.shift)
-
-    def decode(self, latent: torch.Tensor) -> torch.Tensor:
-        return self.decoder_network(latent) + self.shift
-
-    def forward(self, states: torch.Tensor) -> torch.Tensor:
-        return self.decode(self.encode(states))
 
 
 def decoder_jacobian(model: WeaklySymplecticAutoencoder, latent: torch.Tensor) -> torch.Tensor:
@@ -218,12 +92,12 @@ def train_wsae(
     output_dir: PathLike,
 ) -> WSAETrainingResult:
     """Train WSAE and select the best weighted validation loss."""
-    _seed_everything(seed)
+    seed_everything(seed)
     resolved_device = torch.device(device)
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
-    train_rows = _flatten_trajectories(train_trajectories)
-    validation_rows = _flatten_trajectories(validation_trajectories)
+    train_rows = flatten_trajectories(train_trajectories)
+    validation_rows = flatten_trajectories(validation_trajectories)
     if train_rows.shape[1] != validation_rows.shape[1]:
         raise ValueError("training and validation state dimensions must match")
 
@@ -242,11 +116,11 @@ def train_wsae(
         lr=float(model_config["learning_rate"]),
         weight_decay=float(model_config.get("weight_decay", 1e-6)),
     )
-    iterations = _positive_int(model_config, "iterations")
-    batch_size = _positive_int(model_config, "batch_size")
-    validation_interval = _positive_int(model_config, "validation_interval")
-    patience = _positive_int(model_config, "patience")
-    symplectic_batch_size = _positive_int(model_config, "symplectic_batch_size")
+    iterations = positive_int(model_config, "iterations")
+    batch_size = positive_int(model_config, "batch_size")
+    validation_interval = positive_int(model_config, "validation_interval")
+    patience = positive_int(model_config, "patience")
+    symplectic_batch_size = positive_int(model_config, "symplectic_batch_size")
     data_weight = float(model_config["alpha"])
     if not 0.0 <= data_weight <= 1.0:
         raise ValueError("alpha must lie in [0, 1]")
@@ -295,7 +169,7 @@ def train_wsae(
             best_loss = validation_loss
             best_iteration = iteration
             no_improvement = 0
-            _atomic_torch_save(
+            atomic_torch_save(
                 {
                     "model_state": model.state_dict(),
                     "model_config": checkpoint_config,
@@ -318,8 +192,8 @@ def train_wsae(
         raise RuntimeError("WSAE training finished without a valid checkpoint")
     checkpoint = torch.load(checkpoint_path, map_location=resolved_device, weights_only=False)
     model.load_state_dict(checkpoint["model_state"])
-    _write_history(history, destination / "history.csv")
-    _atomic_json_dump(
+    write_history(history, destination / "history.csv")
+    atomic_json_dump(
         {
             "method": "WSAE",
             "method_name": "Weakly Symplectic Autoencoder",
@@ -393,13 +267,6 @@ def _validation_loss(
     model.eval()
     symplectic = weak_symplectic_penalty(model, model.encode(batch))
     return data_weight * reconstruction + (1.0 - data_weight) * float(symplectic.detach().cpu())
-
-
-def _positive_int(config: dict[str, Any], name: str) -> int:
-    value = int(config[name])
-    if value < 1:
-        raise ValueError(f"{name} must be positive")
-    return value
 
 
 def _infer_full_dimension(checkpoint: dict[str, Any]) -> int:

@@ -1,22 +1,8 @@
-"""Self-contained Hamiltonian neural network, training, and rollout code.
-
-The module has no dependency on private project modules under ``src/``.  It
-contains the scalar Hamiltonian network, canonical vector field, symplectic
-time integrators, train-only latent normalization, validation-selected
-training loop, checkpoint artifacts, and blind-target rollout used by all
-three experiments.
-
-Latent states use the convention ``z = [p, q]``.  Training minimizes the
-unchanged one-step mean-square prediction error.  Checkpoint selection uses
-only the validation one-step MSE.
-"""
+"""潜变量归一化、HNN 一步预测训练和多步预测。网络结构见 nn/hnn.py。"""
 
 from __future__ import annotations
 
-import csv
-import json
 import os
-import random
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -24,166 +10,18 @@ from typing import Any, Union
 
 import numpy as np
 import torch
-from torch import nn
+
+from .common import (
+    atomic_json_dump,
+    atomic_torch_save,
+    positive_int,
+    seed_everything,
+    write_history,
+)
+from .nn.hnn import HamiltonianNeuralNetwork
+from .nn.layers import canonical_j_pq
 
 PathLike = Union[str, Path]
-
-
-def _seed_everything(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.benchmark = False
-    torch.backends.cudnn.deterministic = True
-
-
-def _atomic_torch_save(payload: object, destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    torch.save(payload, temporary)
-    os.replace(temporary, destination)
-
-
-def _atomic_json_dump(payload: dict[str, Any], destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    os.replace(temporary, destination)
-
-
-def _write_history(rows: list[dict[str, Union[float, int]]], destination: Path) -> None:
-    if not rows:
-        return
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    with temporary.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-    os.replace(temporary, destination)
-
-
-def _activation(name: str) -> nn.Module:
-    activations = {"tanh": nn.Tanh, "elu": nn.ELU, "relu": nn.ReLU, "sigmoid": nn.Sigmoid}
-    try:
-        return activations[name.lower()]()
-    except KeyError as error:
-        raise ValueError(f"unsupported activation: {name!r}") from error
-
-
-def canonical_j_pq(dimension: int, *, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-    """Return ``J`` such that ``z_dot = J grad(H)`` for ``z = [p, q]``."""
-    if dimension % 2:
-        raise ValueError("Hamiltonian state dimension must be even")
-    half = dimension // 2
-    matrix = torch.zeros((dimension, dimension), device=device, dtype=dtype)
-    eye = torch.eye(half, device=device, dtype=dtype)
-    matrix[:half, half:] = -eye
-    matrix[half:, :half] = eye
-    return matrix
-
-
-class HamiltonianNeuralNetwork(nn.Module):
-    """A scalar energy MLP whose gradient defines a Hamiltonian vector field."""
-
-    def __init__(self, dimension: int, layers: int, width: int, activation: str) -> None:
-        super().__init__()
-        if dimension % 2:
-            raise ValueError("Hamiltonian state dimension must be even")
-        if dimension < 2 or layers < 1 or width < 1:
-            raise ValueError("dimension, layers, and width must be positive")
-        self.dimension = int(dimension)
-        widths = [self.dimension] + [int(width)] * int(layers) + [1]
-        modules: list[nn.Module] = []
-        for index, (in_features, out_features) in enumerate(zip(widths[:-1], widths[1:])):
-            modules.append(nn.Linear(in_features, out_features))
-            if index != len(widths) - 2:
-                modules.append(_activation(activation))
-        self.energy_network = nn.Sequential(*modules)
-        self.reset_parameters()
-
-    def reset_parameters(self) -> None:
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                nn.init.xavier_uniform_(module.weight)
-                nn.init.zeros_(module.bias)
-
-    def energy(self, states: torch.Tensor) -> torch.Tensor:
-        self._check_states(states)
-        return self.energy_network(states).squeeze(-1)
-
-    def vector_field(self, states: torch.Tensor, create_graph: bool = True) -> torch.Tensor:
-        """Evaluate ``J grad(H)`` at a batch of states."""
-        self._check_states(states)
-        with torch.enable_grad():
-            differentiable_states = (
-                states.requires_grad_(True)
-                if create_graph
-                else states.detach().requires_grad_(True)
-            )
-            gradient = torch.autograd.grad(
-                self.energy(differentiable_states).sum(),
-                differentiable_states,
-                create_graph=create_graph,
-            )[0]
-        matrix = canonical_j_pq(
-            self.dimension, device=differentiable_states.device, dtype=differentiable_states.dtype
-        )
-        return gradient @ matrix.T
-
-    def step(
-        self,
-        states: torch.Tensor,
-        dt: float,
-        method: str = "gauss_legendre_2",
-        fixed_point_iterations: int = 5,
-        create_graph: bool = True,
-    ) -> torch.Tensor:
-        """Advance one latent step with an implicit symplectic integrator.
-
-        ``gauss_legendre_2`` is the fourth-order, two-stage Gauss--Legendre
-        method used by the paper configs.  ``implicit_midpoint`` is provided as
-        the lower-cost second-order alternative.  A fixed iteration count keeps
-        both training and inference deterministic.
-        """
-        self._check_states(states)
-        if not np.isfinite(dt) or dt <= 0.0:
-            raise ValueError("dt must be a positive finite number")
-        if fixed_point_iterations < 1:
-            raise ValueError("fixed_point_iterations must be positive")
-        if method == "implicit_midpoint":
-            next_state = states + float(dt) * self.vector_field(states, create_graph=create_graph)
-            for _ in range(int(fixed_point_iterations)):
-                midpoint = 0.5 * (states + next_state)
-                next_state = states + float(dt) * self.vector_field(
-                    midpoint, create_graph=create_graph
-                )
-            return next_state
-        if method != "gauss_legendre_2":
-            raise ValueError("method must be 'implicit_midpoint' or 'gauss_legendre_2'")
-
-        root_three = float(np.sqrt(3.0))
-        a11 = a22 = 0.25
-        a12 = 0.25 - root_three / 6.0
-        a21 = 0.25 + root_three / 6.0
-        field = self.vector_field(states, create_graph=create_graph)
-        first, second = field, field
-        for _ in range(int(fixed_point_iterations)):
-            stage_one = states + float(dt) * (a11 * first + a12 * second)
-            stage_two = states + float(dt) * (a21 * first + a22 * second)
-            first = self.vector_field(stage_one, create_graph=create_graph)
-            second = self.vector_field(stage_two, create_graph=create_graph)
-        return states + 0.5 * float(dt) * (first + second)
-
-    def _check_states(self, states: torch.Tensor) -> None:
-        if states.shape[-1] != self.dimension:
-            raise ValueError(
-                f"states must have last dimension {self.dimension}, got {states.shape[-1]}"
-            )
 
 
 @dataclass
@@ -305,11 +143,12 @@ def train_hnn(
     _validate_latent_trajectories(train, validation)
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError("dt must be a positive finite number")
-    _seed_everything(seed)
+    seed_everything(seed)
     resolved_device = torch.device(device)
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
 
+    # 验证和预测都沿用训练轨迹的均值与尺度。
     normalizer = LatentNormalizer.fit(train.reshape(-1, train.shape[-1]), mode=normalizer_mode)
     normalizer.save(destination)
     train_values = normalizer.encode(train)
@@ -327,10 +166,10 @@ def train_hnn(
     rng = np.random.default_rng(seed)
     method = str(hnn_config.get("integrator", "gauss_legendre_2"))
     fixed_point_iterations = int(hnn_config.get("fixed_point_iterations", 5))
-    iterations = _positive_config_int(hnn_config, "iterations")
-    batch_size = _positive_config_int(hnn_config, "batch_size")
-    validation_interval = _positive_config_int(hnn_config, "validation_interval")
-    patience = _positive_config_int(hnn_config, "patience")
+    iterations = positive_int(hnn_config, "iterations")
+    batch_size = positive_int(hnn_config, "batch_size")
+    validation_interval = positive_int(hnn_config, "validation_interval")
+    patience = positive_int(hnn_config, "patience")
     best_loss = float("inf")
     best_iteration = -1
     no_improvement = 0
@@ -352,6 +191,7 @@ def train_hnn(
             fixed_point_iterations=fixed_point_iterations,
             create_graph=True,
         )
+        # 两种 SpAE 目标共用同一个潜空间一步预测损失。
         loss = torch.mean((next_predicted - next_true).square())
         if not torch.isfinite(loss):
             raise FloatingPointError(f"HNN produced a non-finite loss at iteration {iteration}")
@@ -382,7 +222,7 @@ def train_hnn(
             best_loss = validation_loss
             best_iteration = iteration
             no_improvement = 0
-            _atomic_torch_save(
+            atomic_torch_save(
                 {
                     "model_state": model.state_dict(),
                     "method": "HNN",
@@ -407,8 +247,8 @@ def train_hnn(
     checkpoint = torch.load(checkpoint_path, map_location=resolved_device, weights_only=False)
     model.load_state_dict(checkpoint["model_state"])
     elapsed_seconds = perf_counter() - started
-    _write_history(history, destination / "history.csv")
-    _atomic_json_dump(
+    write_history(history, destination / "history.csv")
+    atomic_json_dump(
         {
             "method": "HNN",
             "seed": seed,
@@ -545,13 +385,6 @@ def _validate_latent_trajectories(train: np.ndarray, validation: np.ndarray) -> 
         raise ValueError("training and validation must share one even latent dimension")
     if not np.isfinite(train).all() or not np.isfinite(validation).all():
         raise ValueError("latent trajectories must contain only finite values")
-
-
-def _positive_config_int(config: dict[str, Any], name: str) -> int:
-    value = int(config[name])
-    if value < 1:
-        raise ValueError(f"{name} must be positive")
-    return value
 
 
 __all__ = [

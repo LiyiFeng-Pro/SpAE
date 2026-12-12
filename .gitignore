@@ -7,6 +7,9 @@ build/
 .venv/
 outputs/
 data/
+!/learner/data/
+/learner/data/*
+!/learner/data/*.py
 scratch_data/
 paper_assets/**
 *.pdf
